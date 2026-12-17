@@ -24,7 +24,7 @@ fs::path binary_directory() {
 } // namespace
 
 fs::path scan_path(const std::string& path) {
-    // Only the two documented, read-only examples get resolved relative to
+    // Only the two read-only test fixtures get resolved relative to
     // the executable. Both still go through --user-files-path enforcement.
     if (path == "sample://market")
         return user_path(binary_directory() / "samples/market");
@@ -35,7 +35,7 @@ fs::path scan_path(const std::string& path) {
 
 namespace {
 const json examples = json::array({
-    {{"description", "Rank symbols by traded volume across both sample dates."},
+    {{"description", "Rank symbols by traded volume across date partitions."},
      {"sql", "SELECT sym, sum(size) AS volume FROM kdb.main.trade GROUP BY "
              "sym ORDER BY volume DESC"}},
     {{"description", "Read only the January 3 partition and calculate the value of each trade."},
@@ -50,18 +50,18 @@ const json examples = json::array({
 });
 const json tasks = json::array({
     {{"name", "volume_by_symbol"},
-     {"prompt", "Using the bundled kdb+ trades, rank symbols by total volume, highest first. Return the "
+     {"prompt", "Using the trade table, rank symbols by total volume, highest first. Return the "
                 "symbol and the number of shares."}},
     {{"name", "daily_trade_value"},
-     {"prompt", "What was the total value traded on January 3, 2024 in the bundled market database?"}},
+     {"prompt", "What was the total value traded on January 3, 2024 in the trade table?"}},
     {{"name", "widest_spread"},
-     {"prompt", "Which stock in the sample quotes has the widest bid-ask spread? Give its symbol and "
+     {"prompt", "Which stock in the quotes table has the widest bid-ask spread? Give its symbol and "
                 "the spread."}},
     {{"name", "daily_volume"},
-     {"prompt", "How many shares changed hands each day in the sample trades? List each date and its "
+     {"prompt", "How many shares changed hands each day in the trade table? List each date and its "
                 "total, in date order."}},
     {{"name", "trades_above_bid"},
-     {"prompt", "Which sample symbols traded above their quoted bid? List each qualifying symbol once "
+     {"prompt", "Which symbols traded above their quoted bid? List each qualifying symbol once "
                 "in alphabetical order."}},
 });
 const auto keywords =
@@ -85,20 +85,20 @@ void describe_catalog(vgi::CatalogModel& catalog) {
         {"vgi.keywords", keywords},
         {"vgi.doc_md", R"(## Query local kdb+ files
 
-Attach the bundled read-only database with `DATABASE 'sample://market'`. It contains six synthetic trades across two dates and three quotes. Browse the catalog and join its tables.
+Set `DATABASE` to your local kdb+ database root. For a partitioned HDB, point it at the directory above the date partitions. List your tables before running a query.
 
 ```sql
 SHOW TABLES FROM kdb;
 DESCRIBE kdb.main.trade;
 ```
 
-To query your files, change the ATTACH option to `DATABASE '/data/market'` and use the table names from `SHOW TABLES FROM kdb`. Use `SET threads` to control scan concurrency.
+The examples use `/data/hdb`, `trade` and `quotes`. Substitute your directory, table names and columns. Filter on the partition column to skip dates. Use `SET threads` to control scan concurrency.
 
 Use the kdb COPY format to import or export native tables. In a local database directory you can also create tables and insert rows. Coordinate writers and keep backups. Catalog transactions support rollback but lack crash recovery and snapshot isolation. See the [deployment guide](https://github.com/Query-farm/vgi-kdb-files#production-scope) and the [ClickHouse file format implementation](https://github.com/ClickHouse/ClickHouse/pull/140426).)"},
         {"vgi.doc_llm",
          "Use SHOW TABLES FROM kdb and DESCRIBE kdb.main.trade to inspect the attached catalog. "
-         "DATABASE 'sample://market' exposes read-only kdb.main.trade (date, sym, size, price) and "
-         "kdb.main.quotes (sym, bid, ask). For trusted local files, set DATABASE to the directory "
+         "The trade and quotes tables are illustrative. Check the actual schema before querying. "
+         "For trusted local files, set DATABASE to the directory "
          "or use kdb.main.kdb(path). Use COPY FROM to import and COPY TO to export. "
          "Only write when requested."},
         {"vgi.agent_test_tasks", tasks.dump()},
@@ -131,8 +131,8 @@ void describe_sample(vgi::CatalogTable& table) {
     const bool trade = table.name == "trade";
     if (!trade && table.name != "quotes")
         return;
-    table.comment = trade ? "One synthetic stock trade per row across two trading days."
-                          : "A synthetic bid and ask for each of three stock symbols.";
+    table.comment = trade ? "Example of a trade table partitioned by trading day."
+                          : "Example of a serialized table with bid and ask prices by symbol.";
     table.tags = {
         {"domain", "market data"},
         {"vgi.category", "read"},
@@ -143,7 +143,7 @@ void describe_sample(vgi::CatalogTable& table) {
                                "share. Join to trades by symbol."},
         {"vgi.doc_llm", trade ? "Filter date to prune partitions. Sum size by sym for volume. Several "
                                 "trades can share the same date and symbol."
-                              : "This read-only snapshot has one bid and ask per sym. It has no "
+                              : "This example has one bid and ask per sym. It has no "
                                 "timestamp. Join on sym for a reference price."},
         {"vgi.example_queries", trade ? json::array({examples[0], examples[1]}).dump()
                                       : json::array({examples[2], examples[3]}).dump()},
@@ -166,6 +166,8 @@ void describe_sample(vgi::CatalogTable& table) {
 
 // DuckDB shares function tags across overloads, so document both signatures together.
 void describe_scan(vgi::FunctionMetadata& md) {
+    // These two probes run during verification on hosts without a local HDB.
+    // Orchard supplies local path examples for readers of the reference.
     static const json file_examples = json::array({
         {{"description", "Read a serialized file directly."},
          {"sql", "SELECT sym, ask - bid AS spread FROM kdb.main.kdb('sample://quotes') ORDER BY sym"}},
@@ -175,8 +177,7 @@ void describe_scan(vgi::FunctionMetadata& md) {
     });
     const std::string docs =
         "Supply a serialized file or splayed table directory, or pass a database root and a table name. "
-        "Filter on the partition column to skip unrelated dates. The sample market database contains "
-        "the trade table.";
+        "Filter on the partition column to skip unrelated dates.";
     md.tags = {
         {"vgi.title", "Scan a kdb+ table"},
         {"vgi.keywords", keywords},
@@ -184,7 +185,7 @@ void describe_scan(vgi::FunctionMetadata& md) {
         {"vgi.doc_md", docs + " Use `DESCRIBE SELECT` to discover the columns of your own file."},
         {"vgi.doc_llm", docs + " Paths must be constants. Output names and types depend on the input."},
         {"vgi.example_queries", file_examples.dump()},
-        {"vgi.result_dynamic_columns_md", R"(### Sample trade table
+        {"vgi.result_dynamic_columns_md", R"(### Example trade table
 
 | Name | Type | Description |
 | --- | --- | --- |
@@ -193,7 +194,7 @@ void describe_scan(vgi::FunctionMetadata& md) {
 | size | BIGINT | Number of shares traded. |
 | price | DOUBLE | Trade price per share. |
 
-### Sample quotes file
+### Example quotes file
 
 | Name | Type | Description |
 | --- | --- | --- |
@@ -213,11 +214,11 @@ vgi::FunctionMetadata copy_metadata() {
 
 ```sql
 CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0;
-COPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade');
+COPY trades FROM '/data/hdb' (FORMAT 'kdb.kdb', table_name 'trade');
 COPY trades TO 'trades_export' (FORMAT 'kdb.kdb');
 ```)"},
         {"vgi.example_queries",
-         R"json([{"description":"Import both days of trades into a temporary DuckDB table.","sql":"CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0;\nCOPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade')"},{"description":"Export the attached quotes to a new directory.","sql":"COPY kdb.main.quotes TO 'quotes_export' (FORMAT 'kdb.kdb')"}])json"},
+         R"json([{"description":"Import a partitioned trade table into DuckDB.","sql":"CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0;\nCOPY trades FROM '/data/hdb' (FORMAT 'kdb.kdb', table_name 'trade')"},{"description":"Export the attached quotes to a new directory.","sql":"COPY kdb.main.quotes TO 'quotes_export' (FORMAT 'kdb.kdb')"}])json"},
         {"vgi.doc_llm",
          "Use FORMAT 'kdb.kdb' with COPY FROM or COPY TO. Import into an existing table "
          "in source column order. Set table_name for a database directory. Export to a new path "

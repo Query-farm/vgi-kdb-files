@@ -330,7 +330,7 @@ public:
     Service(const fs::path& root, WriteOptions options) : options_(std::move(options)) {
         configure_database(*this, options_);
         catalog().attach_options = {
-            {"database", "Local database directory or sample://market for the read-only example catalog",
+            {"database", "Local kdb+ database root. Omit for file functions and COPY only.",
              arrow::utf8(),
              root.empty() ? nullptr
                           : get(arrow::MakeArrayFromScalar(arrow::StringScalar(root.string()), 1))}};

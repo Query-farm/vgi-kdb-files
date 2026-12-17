@@ -53,6 +53,31 @@ class Worker(unittest.TestCase):
     def query(self, sql):
         return self.db.execute(sql).fetchall()
 
+    def test_quick_start_discovers_user_tables(self):
+        root = self.tmp / "local hdb"
+        root.mkdir()
+        self.db.execute(
+            "COPY (SELECT 42 AS id) TO ? (FORMAT 'kdb.kdb')", [str(root / "orders")]
+        )
+        readme = (ROOT / "README.md").read_text()
+        self.assertNotIn("sample://", readme)
+        setup = readme.split("```sql", 1)[1].split("```", 1)[0]
+        version = json.loads((ROOT / "vcpkg.json").read_text())["version"]
+        location = f"github-auto://Query-farm/vgi-kdb-files@v{version}"
+        self.assertIn(location, setup)
+        self.assertIn("DATABASE '/data/hdb'", setup)
+        sql = setup[setup.index("ATTACH ") :].replace(location, "./build/vgi-kdb-files")
+        sql = sql.replace("/data/hdb", str(root).replace("'", "''"))
+        with duckdb.connect(config=self.config) as db:
+            db.execute("LOAD vgi FROM query_farm")
+            self.assertEqual(db.execute(sql).fetchall(), [("orders",)])
+            self.assertEqual(db.execute("FROM kdb.main.orders").fetchall(), [(42,)])
+            for tags in (
+                "SELECT tags FROM duckdb_databases() WHERE database_name='kdb'",
+                "SELECT format_tags FROM vgi_copy_formats() WHERE catalog_name='kdb'",
+            ):
+                self.assertNotIn("sample://", str(db.execute(tags).fetchall()))
+
     def test_orchard_examples(self):
         db = duckdb.connect(config=self.config)
         self.addCleanup(db.close)

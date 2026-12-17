@@ -8,7 +8,7 @@ The file format and SQL interface follow [ClickHouse PR #140426](https://github.
 
 ## Quick start
 
-Run this in DuckDB 2.0.1. VGI downloads the release for your platform, checks its SHA-256 digest and caches it locally.
+In DuckDB 2.0.1, replace `/data/hdb` with your local kdb+ database root. For a partitioned HDB, use the directory containing the date directories and the shared `sym` file. VGI downloads the release for your platform, verifies its SHA-256 digest and caches it locally.
 
 ```sql
 SET allow_extension_repositories = 'allowed';
@@ -18,36 +18,28 @@ INSTALL vgi FROM query_farm;
 LOAD vgi FROM query_farm;
 
 ATTACH 'kdb' AS kdb (
-    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.4.0',
-    DATABASE 'sample://market'
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.4.1',
+    DATABASE '/data/hdb'
 );
 SHOW TABLES FROM kdb;
+```
+
+Use the names returned by `SHOW TABLES`. The following examples assume a partitioned `trade` table with `date`, `sym`, `size` and `price` columns and a `quotes` table with `sym`, `bid` and `ask`. Check your columns before running the queries.
+
+```sql
 DESCRIBE kdb.main.trade;
 
 SELECT sym, sum(size) AS volume
 FROM kdb.main.trade
 GROUP BY sym ORDER BY volume DESC;
-```
 
-The bundled read-only database has two tables, `trade` and `quotes`. The six synthetic trades span two date partitions. The query returns IBM (20), MSFT (10) and ORCL (5). Join the tables to compare each trade with the quoted price.
-
-```sql
 SELECT t.date, t.sym, t.price, q.bid, q.ask
 FROM kdb.main.trade AS t JOIN kdb.main.quotes AS q USING (sym)
-ORDER BY t.date, t.sym, t.price;
+ORDER BY t.date, t.sym, t.price
+LIMIT 20;
 ```
 
-The sample database and the direct file alias `sample://quotes` resolve relative to the executable and respect `--user-files-path`.
-
-To query your own database, pass the directory in `DATABASE` and give the attachment a distinct alias.
-
-```sql
-ATTACH 'kdb' AS market (
-    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.4.0',
-    DATABASE '/data/market'
-);
-SHOW TABLES FROM market;
-```
+Omit `DATABASE` to use the file functions and COPY without discovering tables.
 
 ## Manual installation
 
@@ -61,19 +53,19 @@ Download the archive for your system and its `.sha256` file from [GitHub Release
 On Linux, run these commands in the download directory.
 
 ```sh
-archive=vgi-kdb-files-v0.4.0-linux_amd64.tar.gz
+archive=vgi-kdb-files-v0.4.1-linux_amd64.tar.gz
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.4.0-linux_amd64/vgi-kdb-files --version
+./vgi-kdb-files-v0.4.1-linux_amd64/vgi-kdb-files --version
 ```
 
 On macOS, run
 
 ```sh
-archive=vgi-kdb-files-v0.4.0-osx_arm64.tar.gz
+archive=vgi-kdb-files-v0.4.1-osx_arm64.tar.gz
 shasum -a 256 -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.4.0-osx_arm64/vgi-kdb-files --version
+./vgi-kdb-files-v0.4.1-osx_arm64/vgi-kdb-files --version
 ```
 
 Keep the extracted directory together and use the executable path in `LOCATION` in place of the GitHub URL.
@@ -203,19 +195,19 @@ New catalog tables can include SQL defaults and unnamed `NOT NULL` constraints. 
 
 ## Import with COPY FROM
 
-After the quick start, import the bundled trades into DuckDB.
+To import a partitioned table, use the same database root as in `ATTACH`. Replace `trade` with the name of your table. This example takes the column types and order from the catalog.
 
 ```sql
-CREATE TEMP TABLE trades (date DATE, sym VARCHAR, size BIGINT, price DOUBLE);
-COPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade');
-SELECT count(*), sum(size) FROM trades;
+CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0;
+COPY trades FROM '/data/hdb' (FORMAT 'kdb.kdb', table_name 'trade');
+SELECT count(*) FROM trades;
 ```
 
-The result is six rows and 35 shares. Use the same syntax with a local database directory. For a single serialized file or splayed table directory, omit `table_name`.
+For a single serialized file or splayed table directory, omit `table_name`.
 
 ```sql
 CREATE TEMP TABLE quotes (sym VARCHAR, bid DOUBLE, ask DOUBLE);
-COPY quotes FROM '/data/market/quotes' (FORMAT 'kdb.kdb');
+COPY quotes FROM '/data/hdb/quotes' (FORMAT 'kdb.kdb');
 ```
 
 The format prefix is the attachment alias. The source and destination must have the same number of columns. DuckDB loads them by position, including the partition key first for a partitioned table. The reader streams Arrow batches and checks type conversions. The current VGI extension reads committed files for COPY. The destination participates in DuckDB transactions. To include staged writes from the current transaction, reorder columns or filter rows, use `INSERT INTO … SELECT` from the attached catalog. Options other than `table_name` apply only to exports.
