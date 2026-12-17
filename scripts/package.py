@@ -1,5 +1,6 @@
 """Package a native build and test the actual archive before publishing it."""
 
+import gzip
 import hashlib
 import json
 import platform
@@ -36,7 +37,7 @@ def stage(directory, triplet):
         shutil.copyfile(notice, notices / f"{notice.parent.name}-copyright")
 
 
-def smoke_test(executable, version, work):
+def smoke_test(archive, executable, version, work):
     actual = subprocess.check_output([executable, "--version"], text=True).strip()
     if actual != f"{WORKER} {version} (VGI 3.4.0)":
         raise RuntimeError(f"Unexpected worker version: {actual}")
@@ -48,8 +49,18 @@ def smoke_test(executable, version, work):
             INSTALL vgi FROM query_farm;
             LOAD vgi FROM query_farm;
         """)
+        # database:// exercises the same VGI archive decoder as github-auto://
+        # before any artifact has been uploaded. Use a fresh cache for every run.
+        con.execute("SET vgi_worker_cache_dir = ?", [str(work / "workers")])
+        entry = executable.relative_to(work / "test").as_posix()
         con.execute(
-            "ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION ?)", [str(executable)]
+            "CREATE TABLE packages AS SELECT * FROM vgi_worker_package("
+            "?, 'kdb', ?, entrypoint := ?)",
+            [str(archive), version, entry],
+        )
+        con.execute(
+            "ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION ?)",
+            [f"database://memory/main/packages/kdb?package_version={version}"],
         )
         if con.execute(
             "SELECT sum(size) FROM kdb.main.kdb('sample://market', 'trade')"
@@ -92,11 +103,17 @@ def main():
         directory.mkdir()
         stage(directory, triplet)
         archive = work / f"{name}.tar.gz"
-        with tarfile.open(archive, "w:gz") as output:
-            output.add(directory, arcname=name)
+        # tarfile.open(path, "w:gz") sets FNAME. VGI accepts plain gzip frames only.
+        with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as output:
+                output.add(directory, arcname=name)
         with tarfile.open(archive) as package:
+            # github-auto requires a single executable to infer the entrypoint.
+            binaries = [m.name for m in package if m.isfile() and m.mode & 0o111]
+            if binaries != [f"{name}/{WORKER}"]:
+                raise RuntimeError(f"Unexpected archive executables: {binaries}")
             package.extractall(work / "test", filter="data")
-        smoke_test(work / "test" / name / WORKER, version, work)
+        smoke_test(archive, work / "test" / name / WORKER, version, work)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         dist = BUILD / "dist"
         dist.mkdir(exist_ok=True)

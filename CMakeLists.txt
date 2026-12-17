@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(vgi-kdb-files VERSION 0.3.1 LANGUAGES CXX)
+project(vgi-kdb-files VERSION 0.3.2 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

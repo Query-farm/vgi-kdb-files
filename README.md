@@ -18,7 +18,7 @@ INSTALL vgi FROM query_farm;
 LOAD vgi FROM query_farm;
 
 ATTACH 'kdb' AS kdb (
-    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.1'
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.2'
 );
 SELECT sym, sum(size) AS volume
 FROM kdb.main.kdb('sample://market', 'trade')
@@ -31,7 +31,7 @@ To query your own database, pass the directory in `DATABASE` and give the attach
 
 ```sql
 ATTACH 'kdb' AS market (
-    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.1',
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.2',
     DATABASE '/data/market'
 );
 SHOW TABLES FROM market;
@@ -49,19 +49,19 @@ Download the archive for your system and its `.sha256` file from [GitHub Release
 On Linux, run these commands in the download directory.
 
 ```sh
-archive=vgi-kdb-files-v0.3.1-linux_amd64.tar.gz
+archive=vgi-kdb-files-v0.3.2-linux_amd64.tar.gz
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.3.1-linux_amd64/vgi-kdb-files --version
+./vgi-kdb-files-v0.3.2-linux_amd64/vgi-kdb-files --version
 ```
 
 On macOS, run
 
 ```sh
-archive=vgi-kdb-files-v0.3.1-osx_arm64.tar.gz
+archive=vgi-kdb-files-v0.3.2-osx_arm64.tar.gz
 shasum -a 256 -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.3.1-osx_arm64/vgi-kdb-files --version
+./vgi-kdb-files-v0.3.2-osx_arm64/vgi-kdb-files --version
 ```
 
 Keep the extracted directory together and use the executable path in `LOCATION` in place of the GitHub URL.
