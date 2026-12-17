@@ -459,8 +459,7 @@ def catalog():
         space(tmp, 0)
         root = Path(tmp) / "catalog"
         root.mkdir()
-        with patch.dict(os.environ, {"TMPDIR": tmp}):
-            yield root
+        yield root
 
 
 def main():
@@ -506,4 +505,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # A pooled worker can outlive its DuckDB connection. All workers in the
+    # run need the same SDK scratch directory and its local key until the last
+    # COPY finishes, even as we dispose of individual test catalogs.
+    with tempfile.TemporaryDirectory(prefix="kdbscale-vgi-") as scratch:
+        with patch.dict(os.environ, {"TMPDIR": scratch}):
+            main()

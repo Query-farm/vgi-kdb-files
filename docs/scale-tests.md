@@ -11,6 +11,8 @@ uv run --python 3.12 --with duckdb==2.0.1 --with psutil==7.2.2 \
 
 Omit `--clickhouse` to skip external checks. The supplied binary must support [ClickHouse PR #140426](../README.md#file-interoperability-tests). Omit `--sparse` on filesystems without sparse files. Each workload can also run separately.
 
+The runner keeps one private VGI temporary directory for the entire run. Pooled workers can outlive a DuckDB connection. Keep their temporary directory and local key available until all COPY statements finish. Changing `TMPDIR` or deleting it between workloads can prevent a second process from authenticating saved COPY state.
+
 On macOS the following optional test uses `hdiutil` to create, mount and detach a disposable 128 MiB APFS image. It restricts available space inside that image and retries both writes after removing the padding.
 
 ```sh
