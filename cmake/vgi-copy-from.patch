@@ -1,0 +1,54 @@
+--- a/include/vgi/copy_from.h
++++ b/include/vgi/copy_from.h
+@@ -10,4 +10,5 @@
+
+ #include "vgi/function.h"
++#include "vgi/table_function.h"
+ #include "vgi/types.h"
+
+@@ -47,5 +48,10 @@
+     // the wrong type is an error rather than a conversion.
+     virtual std::vector<std::shared_ptr<arrow::RecordBatch>> read(
+-        const ProcessParams& params) const = 0;
++        const ProcessParams&) const {
++        throw std::logic_error("COPY FROM requires read or open");
++    }
++
++    // Override open for a streaming source. Existing readers still use read.
++    virtual std::unique_ptr<TableProducer> open(const ProcessParams& params) const;
+ };
+
+--- a/src/copy_from.cpp
++++ b/src/copy_from.cpp
+@@ -52,5 +52,5 @@
+     std::unique_ptr<TableProducer> init(const ProcessParams& params) const override {
+         if (!params.copy_from_path) throw std::invalid_argument(misuse_message());
+-        return std::make_unique<CopyFromProducer>(reader_->read(params));
++        return reader_->open(params);
+     }
+
+@@ -68,4 +68,8 @@
+ }  // namespace
+
++std::unique_ptr<TableProducer> CopyFromFunction::open(const ProcessParams& params) const {
++    return std::make_unique<CopyFromProducer>(read(params));
++}
++
+ void Dispatcher::register_copy_from(std::shared_ptr<CopyFromFunction> reader) {
+     if (!reader) throw std::invalid_argument("register_copy_from: null reader");
+--- a/src/function_dispatch.cpp
++++ b/src/function_dispatch.cpp
+@@ -1106,5 +1106,5 @@
+     // hand the writer to a COPY FROM; probing tables first would hand the
+     // reader to a COPY TO. The declared kind is what breaks the tie.
+-    const bool prefers_table = declared_kind == enums::function_type::kTable;
++    const bool prefers_table = params.copy_from_path || declared_kind == enums::function_type::kTable;
+     std::shared_ptr<arrow::Schema> output_schema;
+     std::vector<std::string> projection_profiles;
+@@ -1708,5 +1708,5 @@
+     // its stream has no input schema. A scalar function is an *exchange*: one
+     // output batch per input batch.
+-    if (auto sink = find_buffering(function_name, scope_of(params))) {
++    if (auto sink = find_buffering(function_name, scope_of(params)); sink && !params.copy_from_path) {
+         // Stash the bind-time context for the buffering RPCs.
+         //

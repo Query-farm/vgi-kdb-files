@@ -22,7 +22,7 @@ def stage(directory, triplet):
     for name in ("LICENSE", "README.md"):
         shutil.copyfile(PROJECT / name, directory / name)
     shutil.copytree(PROJECT / "docs", directory / "docs")
-    shutil.copytree(BUILD / "samples", directory / "samples", ignore=shutil.ignore_patterns(".generated"))
+    shutil.copytree(BUILD / "samples/market", directory / "samples/market")
     notices = directory / "licenses"
     notices.mkdir()
     for dep, name in (("sdk", "vgi-cpp"), ("rpc", "vgi-rpc-cpp")):
@@ -59,14 +59,24 @@ def smoke_test(archive, executable, version, work):
             [str(archive), version, entry],
         )
         con.execute(
-            "ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION ?)",
+            "ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION ?, DATABASE 'sample://market')",
             [f"database://memory/main/packages/kdb?package_version={version}"],
         )
+        if con.execute("SHOW TABLES FROM kdb").fetchall() != [("quotes",), ("trade",)]:
+            raise RuntimeError("Failed packaged sample discovery")
         if con.execute(
-            "SELECT sum(size) FROM kdb.main.kdb('sample://market', 'trade')"
-        ).fetchall() != [(35,)]:
-            raise RuntimeError("Failed packaged market example")
-        if con.execute("SELECT count(*) FROM kdb.main.kdb('sample://quotes')").fetchall() != [(3,)]:
+            "SELECT sum(size) FROM kdb.main.trade JOIN kdb.main.quotes USING (sym)"
+        ).fetchone() != (35,):
+            raise RuntimeError("Failed packaged market join")
+        con.execute("CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0")
+        con.execute(
+            "COPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade')"
+        )
+        if con.execute("SELECT count(*), sum(size) FROM trades").fetchone() != (6, 35):
+            raise RuntimeError("Failed packaged COPY FROM")
+        if con.execute(
+            "SELECT count(*) FROM kdb.main.kdb('sample://quotes')"
+        ).fetchall() != [(3,)]:
             raise RuntimeError("Failed packaged quotes example")
         con.execute(
             "ATTACH 'kdb' AS market (TYPE vgi, LOCATION ?, DATABASE ?)",
@@ -104,8 +114,13 @@ def main():
         stage(directory, triplet)
         archive = work / f"{name}.tar.gz"
         # tarfile.open(path, "w:gz") sets FNAME. VGI accepts plain gzip frames only.
-        with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
-            with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as output:
+        with (
+            archive.open("wb") as raw,
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz,
+        ):
+            with tarfile.open(
+                fileobj=gz, mode="w", format=tarfile.GNU_FORMAT
+            ) as output:
                 output.add(directory, arcname=name)
         with tarfile.open(archive) as package:
             # github-auto requires a single executable to infer the entrypoint.

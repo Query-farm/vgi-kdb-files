@@ -20,6 +20,13 @@ uv run --python 3.12 --with duckdb==2.0.1 --with psutil==7.2.2 \
     python tests/scale.py --apfs-full --report build/scale-disk-retry.json
 ```
 
+## COPY FROM results from December 17, 2026
+
+The v0.4.0 import checks passed on Apple Silicon with DuckDB 2.0.1, VGI 3.4.0, one DuckDB thread and a 512 MB DuckDB memory limit. Run `--dense 10000000 --trades 1000000` to reproduce them.
+
+- A single splayed directory with 10 million integer IDs loaded into a temporary DuckDB table. The row count, sum and endpoints matched the generated sequence.
+- A million LZ4-compressed trades loaded from 16 date partitions. Every row matched the expected partition date, ID, symbol, nanosecond timestamp, price and nullable quantity.
+
 ## Results from December 16, 2026
 
 All workloads below passed on an Apple M3 with 24 GiB RAM, macOS 15.6.1 and APFS. The client used DuckDB 2.0.1 with one thread, a 512 MB DuckDB memory limit and VGI 3.4.0. ClickHouse local was version 27.1.1.220. No KX runtime was used.

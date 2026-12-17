@@ -134,6 +134,17 @@ def dense(root, n, report, exe):
     with connect(root) as db:
         with report.measure("dense.scan", n, root):
             check_dense(db, n)
+        with report.measure("dense.copy_from", n, root):
+            db.execute("CREATE TEMP TABLE imported (id BIGINT)")
+            count = db.execute(
+                f"COPY imported FROM '{root}/dense' (FORMAT 'm.kdb')"
+            ).fetchone()
+            require(count == (n,), count)
+            actual = db.execute(
+                "SELECT count(*), sum(id), min(id), max(id) FROM imported"
+            ).fetchone()
+            require(actual == (n, n * (n - 1) // 2, 0, n - 1), actual)
+            db.execute("DROP TABLE imported")
         if exe:
             with report.measure("dense.clickhouse", n, root) as stats:
                 query = """SELECT version(),count(),sum(id),countIf(id!=rowNumberInAllBlocks())
@@ -178,7 +189,7 @@ def trades(root, n, report, exe):
             CASE WHEN i%23=0 THEN NULL ELSE i::integer END AS qty
             FROM range({begin},{end}) r(i)"""
 
-    def check(db, rows):
+    def check(db, rows, table="m.trade"):
         result = db.execute(f"""SELECT count(*),count(*) FILTER (WHERE
             id IS DISTINCT FROM pos OR
             date IS DISTINCT FROM DATE '2025-01-01'+(pos//{span})::INT OR
@@ -186,7 +197,7 @@ def trades(root, n, report, exe):
             epoch_ns(ts) IS DISTINCT FROM {start_ns}+pos OR
             price IS DISTINCT FROM (pos%10000)/4 OR
             qty IS DISTINCT FROM CASE WHEN pos%23=0 THEN NULL ELSE pos END)
-            FROM (SELECT *,row_number() OVER ()-1 AS pos FROM m.trade)""").fetchone()
+            FROM (SELECT *,row_number() OVER ()-1 AS pos FROM {table})""").fetchone()
         require(result == (rows, 0), result)
 
     with connect(root) as db:
@@ -201,6 +212,13 @@ def trades(root, n, report, exe):
     with connect(root, options) as db:
         with report.measure("trade.scan", n, root):
             check(db, n)
+        with report.measure("trade.copy_from", n, root):
+            db.execute("CREATE TEMP TABLE imported AS FROM m.trade LIMIT 0")
+            count = db.execute(f"""COPY imported FROM '{root}'
+                (FORMAT 'm.kdb', table_name 'trade')""").fetchone()
+            require(count == (n,), count)
+            check(db, n, "imported")
+            db.execute("DROP TABLE imported")
         # A query folded to EMPTY_RESULT must see rows added after PREPARE.
         tail = f"SELECT id FROM m.trade WHERE id >= {n}"
         plan = db.execute("EXPLAIN (FORMAT JSON) " + tail).fetchone()[1]

@@ -110,7 +110,7 @@ if __name__ == "__main__":
                 size=col(7, "q", sizes),
                 price=col(9, "d", prices),
             )
-        (root / "quotes").write_bytes(
+        (root / "market" / "quotes").write_bytes(
             b"\xff\x01" + table(
                 sym=names(["IBM", "MSFT", "ORCL"]),
                 bid=vec(9, "d", [161.75, 371.5, 104.875]),

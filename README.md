@@ -4,7 +4,7 @@ Read and write native kdb+ files from **DuckDB 2.0.1** with **VGI 3.4.0**. Query
 
 This is an independent Query Farm project. KX Systems, Inc. has no affiliation with this project and does not endorse it. kdb+ is a registered trademark of KX Systems, Inc.
 
-The file format and SQL interface follow [ClickHouse PR #140426](https://github.com/ClickHouse/ClickHouse/pull/140426), reviewed at [959a120](https://github.com/ClickHouse/ClickHouse/tree/959a12006810d0f391dd6ec9435999ff92c25ba4/src/Storages/KDB). This is a standalone implementation. It uses VGI catalog tables, table functions and `COPY TO`. The worker extends the pinned SDK dispatcher to serve mutable catalog metadata and transaction RPCs. See [compatibility and differences](docs/clickhouse-compatibility.md) for the mapping between ClickHouse and DuckDB.
+The file format and SQL interface follow [ClickHouse PR #140426](https://github.com/ClickHouse/ClickHouse/pull/140426), reviewed at [959a120](https://github.com/ClickHouse/ClickHouse/tree/959a12006810d0f391dd6ec9435999ff92c25ba4/src/Storages/KDB). This is a standalone implementation. It uses VGI catalog tables, table functions, `COPY FROM` and `COPY TO`. The worker extends the pinned SDK dispatcher to serve mutable catalog metadata and transaction RPCs. See [compatibility and differences](docs/clickhouse-compatibility.md) for the mapping between ClickHouse and DuckDB.
 
 ## Quick start
 
@@ -18,20 +18,32 @@ INSTALL vgi FROM query_farm;
 LOAD vgi FROM query_farm;
 
 ATTACH 'kdb' AS kdb (
-    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.2'
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.4.0',
+    DATABASE 'sample://market'
 );
+SHOW TABLES FROM kdb;
+DESCRIBE kdb.main.trade;
+
 SELECT sym, sum(size) AS volume
-FROM kdb.main.kdb('sample://market', 'trade')
+FROM kdb.main.trade
 GROUP BY sym ORDER BY volume DESC;
 ```
 
-The archive contains a synthetic two-day market database and a serialized quotes table. The query returns IBM (20), MSFT (10) and ORCL (5). Run `FROM kdb.main.kdb('sample://quotes')` to see the bids and asks. The two sample paths resolve relative to the executable and respect `--user-files-path`.
+The bundled read-only database has two tables, `trade` and `quotes`. The six synthetic trades span two date partitions. The query returns IBM (20), MSFT (10) and ORCL (5). Join the tables to compare each trade with the quoted price.
+
+```sql
+SELECT t.date, t.sym, t.price, q.bid, q.ask
+FROM kdb.main.trade AS t JOIN kdb.main.quotes AS q USING (sym)
+ORDER BY t.date, t.sym, t.price;
+```
+
+The sample database and the direct file alias `sample://quotes` resolve relative to the executable and respect `--user-files-path`.
 
 To query your own database, pass the directory in `DATABASE` and give the attachment a distinct alias.
 
 ```sql
 ATTACH 'kdb' AS market (
-    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.2',
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.4.0',
     DATABASE '/data/market'
 );
 SHOW TABLES FROM market;
@@ -49,19 +61,19 @@ Download the archive for your system and its `.sha256` file from [GitHub Release
 On Linux, run these commands in the download directory.
 
 ```sh
-archive=vgi-kdb-files-v0.3.2-linux_amd64.tar.gz
+archive=vgi-kdb-files-v0.4.0-linux_amd64.tar.gz
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.3.2-linux_amd64/vgi-kdb-files --version
+./vgi-kdb-files-v0.4.0-linux_amd64/vgi-kdb-files --version
 ```
 
 On macOS, run
 
 ```sh
-archive=vgi-kdb-files-v0.3.2-osx_arm64.tar.gz
+archive=vgi-kdb-files-v0.4.0-osx_arm64.tar.gz
 shasum -a 256 -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.3.2-osx_arm64/vgi-kdb-files --version
+./vgi-kdb-files-v0.4.0-osx_arm64/vgi-kdb-files --version
 ```
 
 Keep the extracted directory together and use the executable path in `LOCATION` in place of the GitHub URL.
@@ -90,9 +102,9 @@ export VCPKG_ROOT="$(cd ../vcpkg && pwd)"
 make check
 ```
 
-`make build` produces `build/vgi-kdb-files`. The Makefile uses CMake 4.2.3 to avoid a Boost.Locale configuration failure with CMake 4.5. The build pins [vgi-cpp 0.17.2](https://github.com/Query-farm/vgi-cpp/tree/v0.17.2), [vgi-rpc-cpp 0.12.1](https://github.com/Query-farm/vgi-rpc-cpp/tree/v0.12.1) and a vcpkg baseline with Arrow 23.0.1. The first build downloads and compiles dependencies. The C++ SDK is under the [Query Farm Source-Available License](https://github.com/Query-farm/vgi-cpp/blob/v0.17.2/LICENSE).
+`make build` produces `build/vgi-kdb-files`. The Makefile uses CMake 4.2.3 to avoid a Boost.Locale configuration failure with CMake 4.5. The build pins [vgi-cpp 0.17.2](https://github.com/Query-farm/vgi-cpp/tree/v0.17.2), [vgi-rpc-cpp 0.12.1](https://github.com/Query-farm/vgi-rpc-cpp/tree/v0.12.1) and a vcpkg baseline with Arrow 23.0.1. A [local SDK patch](cmake/vgi-copy-from.patch) routes bidirectional COPY calls and streams input batches. The build applies it to a private copy with `patch`. The first build downloads and compiles dependencies. The C++ SDK is under the [Query Farm Source-Available License](https://github.com/Query-farm/vgi-cpp/blob/v0.17.2/LICENSE).
 
-`make lint` runs VGI metadata and SQL example checks in Haybarn 2.0.1rc3. `make package` runs the test suite, bundles the worker with documentation and dependency notices, extracts the archive and tests the extracted executable against DuckDB. The archive and SHA-256 file appear in `build/dist`. The worker is distributed under the [Query Farm Source-Available License](LICENSE).
+`make lint` runs VGI metadata and SQL example checks in Haybarn 2.0.1rc3. `make package` runs the test suite, bundles the worker with documentation and dependency notices, extracts the archive and tests the extracted executable against DuckDB. The archive and SHA-256 file appear in `build/dist`. The connector is licensed under the [Apache License 2.0](LICENSE). Bundled dependencies retain their own licenses in the archive’s `licenses/` directory.
 
 ## Query the example database
 
@@ -189,7 +201,26 @@ New catalog tables can include SQL defaults and unnamed `NOT NULL` constraints. 
 - This is local file storage without crash recovery or snapshot isolation. A scan can cross a commit. Avoid external writers and concurrent COPY into the database. Each change is staged on the destination filesystem before publication. Separate volumes for `par.txt` segments are supported. Appends require atomic directory exchange, available on APFS and on Linux filesystems supporting `RENAME_EXCHANGE`. HFS+ rejects that operation. New partitions use the q partition number modulo the number of segments in `par.txt` order. When a partition already has several segments, inserts append to its first path in lexical order.
 - Serialized single-file tables and serialized columns are read-only. The worker refuses a partition with a physical column shadowed by the partition key, mismatched column layouts, unsupported column metadata, generated columns and constraints other than unnamed `NOT NULL`. UPDATE, DELETE, DROP, ALTER and destructive table replacement are unsupported.
 
-## Export with COPY
+## Import with COPY FROM
+
+After the quick start, import the bundled trades into DuckDB.
+
+```sql
+CREATE TEMP TABLE trades (date DATE, sym VARCHAR, size BIGINT, price DOUBLE);
+COPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade');
+SELECT count(*), sum(size) FROM trades;
+```
+
+The result is six rows and 35 shares. Use the same syntax with a local database directory. For a single serialized file or splayed table directory, omit `table_name`.
+
+```sql
+CREATE TEMP TABLE quotes (sym VARCHAR, bid DOUBLE, ask DOUBLE);
+COPY quotes FROM '/data/market/quotes' (FORMAT 'kdb.kdb');
+```
+
+The format prefix is the attachment alias. The source and destination must have the same number of columns. DuckDB loads them by position, including the partition key first for a partitioned table. The reader streams Arrow batches and checks type conversions. The current VGI extension reads committed files for COPY. The destination participates in DuckDB transactions. To include staged writes from the current transaction, reorder columns or filter rows, use `INSERT INTO … SELECT` from the attached catalog. Options other than `table_name` apply only to exports.
+
+## Export with COPY TO
 
 Choose a destination under an existing directory. The format prefix is the attach alias. This example creates native date partitions, one `sym` domain and LZ4-compressed columns.
 

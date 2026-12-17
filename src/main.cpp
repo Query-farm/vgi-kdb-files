@@ -6,6 +6,7 @@
 #include "scan_plan.h"
 #include "scan_stats.h"
 #include <algorithm>
+#include <arrow/compute/cast.h>
 #include <iostream>
 #include <sstream>
 #include <vgi/generated/vgi_protocol_version.hpp>
@@ -199,13 +200,53 @@ SortKey parse_key(const std::string& spec) {
     return key;
 }
 
-class KdbCopy final : public vgi::CopyToFunction {
+// DuckDB maps COPY fields by position. Read by native column name, then
+// deliver the exact target schema (including renamed columns) to VGI.
+class Import final : public vgi::TableProducer {
+    Schema target_;
+    Reader reader_;
+
 public:
+    Import(Location loc, const Schema& source, const Schema& target, ReadOptions options)
+        : target_(target), reader_(std::move(loc), source, {}, {}, std::move(options)) {
+        require(source->num_fields() == target->num_fields(),
+                "COPY FROM kdb column count mismatch: source has " +
+                    std::to_string(source->num_fields()) + ", target expects " +
+                    std::to_string(target->num_fields()));
+        for (int i = 0; i < source->num_fields(); ++i) {
+            const auto& from = source->field(i);
+            const auto& to = target->field(i);
+            require(arrow::compute::CanCast(*from->type(), *to->type()),
+                    "COPY FROM kdb cannot convert " + from->ToString() + " to " + to->ToString());
+        }
+    }
+    Batch next_batch() override {
+        auto batch = reader_.next();
+        if (!batch)
+            return {};
+        auto columns = batch->columns();
+        for (int i = 0; i < target_->num_fields(); ++i) {
+            const auto& field = target_->field(i);
+            auto& values = columns[i];
+            if (!values->type()->Equals(field->type()))
+                values = get(arrow::compute::Cast(*values, field->type()));
+            require(field->nullable() || !values->null_count(),
+                    "NOT NULL violated in COPY FROM column: " + field->name());
+        }
+        return arrow::RecordBatch::Make(target_, batch->num_rows(), std::move(columns));
+    }
+};
+
+class KdbCopy final : public vgi::CopyToFunction, public vgi::CopyFromFunction {
+    ReadOptions options_;
+
+public:
+    explicit KdbCopy(const ReadOptions& options) : options_(options) {}
     std::string format() const override { return "kdb"; }
-    std::string handler_name() const override { return "write_kdb"; }
+    std::string handler_name() const override { return "copy_kdb"; }
     vgi::FunctionMetadata metadata() const override { return copy_metadata(); }
     std::optional<std::string> comment() const override {
-        return "Write a native splayed kdb+ table or database.";
+        return "Import or export native kdb+ tables and partitioned databases.";
     }
     bool ordered() const override { return true; }
     std::vector<vgi::ArgSpec> argument_specs() const override {
@@ -227,13 +268,27 @@ public:
                                 "0 for default, gzip 1-9, lz4 1-16, zstd 1-22")
                 .with_range(0, 22),
             exists,
-            vgi::ArgSpec::named("table_name", "varchar", "Create a database containing this table"),
+            vgi::ArgSpec::named("table_name", "varchar", "Table to import from or export to a database"),
             partition,
             vgi::ArgSpec::named("sort_columns", "varchar",
                                 "Ascending sort columns for each input batch"),
             vgi::ArgSpec::named("native_types", "varchar", "Native q type overrides as name:type pairs"),
             vgi::ArgSpec::named("symbol_columns", "varchar",
                                 "Comma-separated text columns to enumerate in the shared sym file")};
+    }
+
+    std::unique_ptr<vgi::TableProducer> open(const vgi::ProcessParams& p) const override {
+        for (const auto& option : argument_specs())
+            require(option.name == "table_name" || !p.arguments.named(option.name),
+                    option.name + " is only valid for COPY TO");
+        require(!p.arguments.named_is_null("table_name"), "COPY FROM table_name must not be NULL");
+        auto name = p.arguments.named_string("table_name");
+        // COPY addresses physical files, independent of the optional catalog
+        // root. Named imports also check for incomplete database publications.
+        auto path = scan_path(p.copy_from_path.value());
+        auto loc = name ? Database(path, std::nullopt).lookup(*name) : locate(path);
+        auto source = describe(loc);
+        return std::make_unique<Import>(std::move(loc), source, p.output_schema, options_);
     }
 
     void write(const vgi::ProcessParams& p, const Batch& batch) override { BatchLog(p).append(batch); }
@@ -256,7 +311,9 @@ public:
             require(start != std::string::npos, "invalid symbol_columns");
             opts.symbols.insert(name.substr(start, name.find_last_not_of(" \t") - start + 1));
         }
-        auto path = user_path(p.copy_to_path.value_or(""));
+        auto destination = p.copy_to_path.value_or("");
+        require(!destination.starts_with("sample://"), "bundled kdb samples are read-only");
+        auto path = user_path(destination);
         std::optional<Writer> writer;
         std::optional<Database> db;
         std::vector<int> indices;
@@ -352,10 +409,11 @@ template <typename Worker> void configure(Worker& worker, const WriteOptions& op
         worker.register_table(std::make_shared<Kdb>(Source::Partitioned, opts));
         worker.hide_function(partition_scan);
     }
-    // Users address the format via COPY TO. Its buffering sink has no SELECT interface.
-    auto writer = std::make_shared<KdbCopy>();
-    worker.register_copy_to(writer);
-    worker.hide_function(writer->handler_name());
+    // VGI requires one shared handler name and option schema for both directions.
+    auto copy = std::make_shared<KdbCopy>(opts.read);
+    worker.register_copy_to(copy);
+    worker.register_copy_from(copy);
+    worker.hide_function(copy->handler_name());
 }
 } // namespace
 

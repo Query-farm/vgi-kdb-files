@@ -24,9 +24,8 @@ class Worker(unittest.TestCase):
         generate(DATA)
         config_dir = tempfile.TemporaryDirectory()
         cls.addClassCleanup(config_dir.cleanup)
-        cls.db = duckdb.connect(
-            config={"extension_repository_directory": config_dir.name}
-        )
+        cls.config = {"extension_repository_directory": config_dir.name}
+        cls.db = duckdb.connect(config=cls.config)
         cls.addClassCleanup(cls.db.close)
         cls.db.execute("""
           SET allow_extension_repositories = 'allowed';
@@ -55,24 +54,191 @@ class Worker(unittest.TestCase):
         return self.db.execute(sql).fetchall()
 
     def test_orchard_examples(self):
+        db = duckdb.connect(config=self.config)
+        self.addCleanup(db.close)
+
+        def query(sql):
+            return db.execute(sql).fetchall()
+
+        query("LOAD vgi FROM query_farm")
+        query(
+            "ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION './build/vgi-kdb-files', DATABASE 'sample://market')"
+        )
+        self.assertEqual(query("SHOW TABLES FROM kdb"), [("quotes",), ("trade",)])
+        self.assertEqual(
+            query(
+                "SELECT tags['vgi.license'] FROM duckdb_databases() WHERE database_name='kdb'"
+            ),
+            [("Apache-2.0",)],
+        )
+        self.assertEqual(
+            query(
+                "SELECT count(comment) FROM duckdb_columns() WHERE database_name='kdb'"
+            ),
+            [(7,)],
+        )
+        with self.assertRaisesRegex(duckdb.Error, "read-only"):
+            query("CREATE TABLE kdb.added (id INT)")
+        with self.assertRaisesRegex(duckdb.Error, "does not support INSERT"):
+            query("INSERT INTO kdb.trade VALUES ('2024-01-03', 'IBM', 1, 10)")
+        with self.assertRaisesRegex(duckdb.Error, "read-only"):
+            query(
+                "COPY kdb.trade TO 'sample://market' (FORMAT 'kdb.kdb', table_name 'added')"
+            )
+        query("CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0")
+        self.assertEqual(
+            query(
+                "COPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade')"
+            ),
+            [(6,)],
+        )
+        self.assertEqual(query("SELECT count(*), sum(size) FROM trades"), [(6, 35)])
+        self.assertEqual(
+            query("SELECT count(*) FROM kdb.main.kdb('sample://quotes')"), [(3,)]
+        )
+        self.assertEqual(
+            query("SELECT count(*) FROM kdb.main.kdb('sample://market','trade')"),
+            [(6,)],
+        )
         # Exercise exactly the queries published through VGI discovery.
-        queries = json.loads(self.query(
-            "SELECT tags['vgi.executable_examples'] FROM duckdb_databases() "
-            "WHERE database_name = 'kdb'"
-        )[0][0])
+        queries = json.loads(
+            query(
+                "SELECT tags['vgi.executable_examples'] FROM duckdb_databases() "
+                "WHERE database_name = 'kdb'"
+            )[0][0]
+        )
         expected = [
             [("IBM", 20), ("MSFT", 10), ("ORCL", 5)],
             [("IBM", 1296.0), ("MSFT", 1116.0), ("ORCL", 525.0)],
             [("MSFT", 0.5)],
             [("IBM", 162.0, 162.0), ("MSFT", 372.0, 372.0), ("ORCL", 105.0, 105.0)],
         ]
-        self.assertEqual([self.query(q["sql"]) for q in queries], expected)
-        self.assertEqual(self.query(
-            "SELECT DISTINCT function_name FROM duckdb_functions() WHERE database_name='kdb'"
-        ), [("kdb",)])
-        self.assertEqual(self.query(
-            "SELECT DISTINCT format_name, direction FROM vgi_copy_formats() WHERE catalog_name='kdb'"
-        ), [("kdb.kdb", "to")])
+        self.assertEqual([query(q["sql"]) for q in queries], expected)
+        self.assertEqual(
+            query(
+                "SELECT DISTINCT function_name FROM duckdb_functions() WHERE database_name='kdb'"
+            ),
+            [("kdb",)],
+        )
+        self.assertEqual(
+            query(
+                "SELECT DISTINCT format_name, direction FROM vgi_copy_formats() WHERE catalog_name='kdb'"
+            ),
+            [("kdb.kdb", "both")],
+        )
+
+    def test_copy_from(self):
+        self.query(
+            "CREATE TEMP TABLE imported (day DATE, ticker VARCHAR, qty INTEGER, px DOUBLE)"
+        )
+        self.addCleanup(self.query, "DROP TABLE imported")
+        self.assertEqual(
+            self.query(
+                "COPY imported FROM 'build/fixtures' (FORMAT 'kdb.kdb', table_name 'trade')"
+            ),
+            [(6,)],
+        )
+        self.assertEqual(
+            self.query("FROM imported ORDER BY ALL"),
+            self.query("FROM kdb.main.trade ORDER BY ALL"),
+        )
+        # Round trip a compressed partitioned table with a shared symbol domain.
+        dest = self.tmp / "hdb"
+        self.query(f"""COPY (SELECT day AS date, ticker, qty, px FROM imported) TO '{dest}'
+                   (FORMAT 'kdb.kdb', table_name 'ticks', partition_column 'date',
+                    symbol_columns 'ticker', compression_method 'zstd')""")
+        self.assertEqual(
+            self.query(
+                f"COPY imported FROM '{dest}' (FORMAT 'kdb.kdb', table_name 'ticks')"
+            ),
+            [(6,)],
+        )
+        self.assertEqual(
+            self.query("SELECT count(*), sum(qty), count(ticker) FROM imported"),
+            [(12, 54, 10)],
+        )
+
+    def test_copy_from_serialized_and_empty(self):
+        self.query(
+            "CREATE TEMP TABLE keyed_import (i BIGINT, symbol VARCHAR, xs INTEGER[])"
+        )
+        self.addCleanup(self.query, "DROP TABLE keyed_import")
+        self.assertEqual(
+            self.query(
+                "COPY keyed_import FROM 'build/fixtures/keyed' (FORMAT 'kdb.kdb')"
+            ),
+            [(2,)],
+        )
+        self.assertEqual(
+            self.query("FROM keyed_import ORDER BY i"),
+            [(1, "IBM", [3, None]), (2, None, [])],
+        )
+        self.query("CREATE TEMP TABLE numbers_import (n BIGINT)")
+        self.addCleanup(self.query, "DROP TABLE numbers_import")
+        for table, count in [("empty", 0), ("many", 20001)]:
+            self.assertEqual(
+                self.query(
+                    f"COPY numbers_import FROM 'build/fixtures/{table}' (FORMAT 'kdb.kdb')"
+                ),
+                [(count,)],
+            )
+        self.assertEqual(
+            self.query("SELECT count(*), sum(n) FROM numbers_import"),
+            [(20001, 200010000)],
+        )
+
+    def test_copy_from_failures_no_partial_insert(self):
+        self.query("CREATE TEMP TABLE narrow_import (n SMALLINT)")
+        self.addCleanup(self.query, "DROP TABLE narrow_import")
+        self.query("INSERT INTO narrow_import VALUES (42)")
+        splay(self.tmp / "overflow", n=col(7, "q", [7] * 9000 + [100000]))
+        for source, opts, error in [
+            (self.tmp / "overflow", "", "range"),
+            (DATA / "keyed", "", "column count mismatch"),
+            (DATA, ", table_name 'missing'", "table not found"),
+            (DATA, ", table_name '../keyed'", "invalid"),
+            (DATA / "many", ", on_exists 'append'", "only valid for COPY TO"),
+        ]:
+            with (
+                self.subTest(source=source, opts=opts),
+                self.assertRaisesRegex(duckdb.Error, error),
+            ):
+                self.query(
+                    f"COPY narrow_import FROM '{source}' (FORMAT 'kdb.kdb'{opts})"
+                )
+        self.assertEqual(self.query("FROM narrow_import"), [(42,)])
+
+    def test_copy_from_committed_files_and_target_rollback(self):
+        self.attach_market()
+        self.query("CREATE TABLE market.t (n INTEGER)")
+        self.query("INSERT INTO market.t VALUES (10)")
+        self.query("CREATE TEMP TABLE tx_import (n INTEGER)")
+        self.addCleanup(self.query, "DROP TABLE tx_import")
+        copy = f"COPY tx_import FROM '{self.tmp}' (FORMAT 'market.kdb', table_name 't')"
+        self.query("BEGIN")
+        try:
+            self.query("INSERT INTO market.t VALUES (15)")
+            self.assertEqual(self.query("SELECT sum(n) FROM market.t"), [(25,)])
+            # The VGI COPY binder supplies no source transaction ID. Only rows
+            # published in the source files are visible to a file import.
+            self.assertEqual(self.query(copy), [(1,)])
+            self.assertEqual(self.query("FROM tx_import"), [(10,)])
+        finally:
+            self.query("ROLLBACK")
+        self.assertEqual(self.query("FROM tx_import"), [])
+
+    def test_copy_from_read_limits(self):
+        self.query(
+            "ATTACH 'kdb' AS limited_copy (TYPE vgi, LOCATION './build/vgi-kdb-files --max-rows-to-read 10000')"
+        )
+        self.addCleanup(self.query, "DETACH limited_copy")
+        self.query("CREATE TEMP TABLE limited_import (i BIGINT)")
+        self.addCleanup(self.query, "DROP TABLE limited_import")
+        with self.assertRaisesRegex(duckdb.Error, "exceeds max_rows_to_read"):
+            self.query(
+                "COPY limited_import FROM 'build/fixtures/many' (FORMAT 'limited_copy.kdb')"
+            )
+        self.assertEqual(self.query("FROM limited_import"), [])
 
     def test_discovery(self):
         self.query(
@@ -642,10 +808,23 @@ class Worker(unittest.TestCase):
         self.addCleanup(self.query, "detach confined")
         with self.assertRaisesRegex(duckdb.Error, "outside --user-files-path"):
             self.query("FROM confined.main.kdb('sample://quotes')")
+        with self.assertRaisesRegex(duckdb.Error, "outside --user-files-path"):
+            self.query(
+                f"ATTACH 'kdb' AS bad_sample (TYPE vgi, LOCATION './build/vgi-kdb-files --user-files-path {self.tmp}', DATABASE 'sample://market')"
+            )
+        self.query("CREATE TEMP TABLE confined_import (x INT)")
+        self.addCleanup(self.query, "DROP TABLE confined_import")
+        with self.assertRaisesRegex(duckdb.Error, "outside --user-files-path"):
+            self.query(
+                "COPY confined_import FROM 'sample://quotes' (FORMAT 'confined.kdb')"
+            )
         ok = self.tmp / "ok"
         self.query(f"copy (select 7 as x) to '{ok}' (format 'confined.kdb')")
         self.assertEqual(self.query(f"from confined.main.kdb('{ok}')"), [(7,)])
         self.assertEqual(self.query("from confined.main.kdb('ok')"), [(7,)])
+        self.assertEqual(
+            self.query("COPY confined_import FROM 'ok' (FORMAT 'confined.kdb')"), [(1,)]
+        )
         with tempfile.TemporaryDirectory() as foreign:
             outside = Path(foreign)
             splay(outside / "other", x=col(6, "i", [9]))

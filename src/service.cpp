@@ -1,5 +1,6 @@
 #include "batch_log.h"
 #include "catalog.h"
+#include "discovery.h"
 #include "dispatcher.h"
 #include "methods.h"
 #include "scan_plan.h"
@@ -24,7 +25,8 @@ CatalogOptions CatalogOptions::from_options(const Batch& options) {
         return config;
     require(options->num_rows() == 1, "invalid kdb ATTACH options");
     if (auto path = vgi::wire::get_optional_string(options, "database")) {
-        auto root = user_path(*path);
+        auto root = scan_path(*path);
+        config.read_only = *path == "sample://market";
         require(fs::is_directory(root), "DATABASE must be an existing directory: " + *path);
         config.root = fs::canonical(root);
     }
@@ -248,8 +250,14 @@ class Service final : public vgi::Dispatcher {
         auto loc = db.lookup(options_.source(name));
         if (auto it = options_.declarations.find(name); it != options_.declarations.end())
             loc.declared = it->second;
-        bool writable = fs::is_directory(loc.parts.back().path);
-        auto schema = describe(loc);
+        bool splayed = fs::is_directory(loc.parts.back().path);
+        bool writable = !config.read_only && splayed;
+        vgi::CatalogTable table;
+        table.name = name;
+        table.columns = describe(loc);
+        if (config.read_only)
+            describe_sample(table);
+        auto& schema = table.columns;
         bool partitioned = !loc.partition.empty() && !loc.declared;
         if (partitioned) {
             int i = schema->GetFieldIndex(loc.partition);
@@ -260,6 +268,8 @@ class Service final : public vgi::Dispatcher {
             schema = get(schema->SetField(i, field->WithMetadata(md)));
         }
         auto info = wire::ResultBuilder(gen::TableInfoSchema());
+        if (table.comment)
+            info.set_string("comment", *table.comment);
         if (filtered_planning(loc))
             info.set_null("scan_function").set_string("scan_planning", vgi::kScanPlanningFiltered);
         else
@@ -270,8 +280,8 @@ class Service final : public vgi::Dispatcher {
             .set_string_list("schema_path", {"main"})
             .set_binary("columns", wire::encode_schema(schema))
             .set_binary_list("constraints", constraints(name, schema))
-            .set_bool("supports_column_statistics", writable && !loc.declared)
-            .set_string_map("tags", {})
+            .set_bool("supports_column_statistics", splayed && !loc.declared)
+            .set_string_map("tags", table.tags)
             .set_string_list_list_list("required_filters", {});
         if (writable) {
             info.set_string_map("write_result_modes", {{"insert", "rows"}})
@@ -320,7 +330,8 @@ public:
     Service(const fs::path& root, WriteOptions options) : options_(std::move(options)) {
         configure_database(*this, options_);
         catalog().attach_options = {
-            {"database", "Existing local directory to expose as a writable kdb catalog", arrow::utf8(),
+            {"database", "Local database directory or sample://market for the read-only example catalog",
+             arrow::utf8(),
              root.empty() ? nullptr
                           : get(arrow::MakeArrayFromScalar(arrow::StringScalar(root.string()), 1))}};
         for (bool partitioned : {false, true}) {
@@ -334,7 +345,7 @@ public:
         auto result = Dispatcher::catalog_attach(r, c);
         auto payload = wire::get_ipc(result.annotated_batch().batch, "result");
         auto config = catalog_options(payload);
-        if (config.root.empty())
+        if (config.root.empty() || config.read_only)
             return reply(replace(payload, "supports_transactions", arrow::BooleanScalar(false)));
         auto attach = wire::get_ipc(r.batch(), "request");
         vgi::CatalogCapabilityProfiles available{{vgi::CONSTRAINT_RECORDS_READ},
@@ -411,7 +422,7 @@ public:
                         !loc.partition.empty() && !loc.declared ? partition_scan : "kdb")
             .set_string_list("schema_path", {"main"})
             .set_binary("arguments", scan_arguments({config.root.string(), name}))
-            .set_bool("writable", fs::is_directory(loc.parts.back().path));
+            .set_bool("writable", !config.read_only && fs::is_directory(loc.parts.back().path));
         return response({wire::encode_ipc(branch.fill_defaults().finish())});
     }
 
@@ -429,9 +440,10 @@ public:
                     "unsupported kdb column metadata on " + field->name());
         }
         auto conflict = wire::get_optional_enum(p, "on_conflict").value_or("");
-        bool created = database(p, catalog_options(p))
-                           .create(wire::get_string(p, "name"), schema,
-                                   conflict == "IGNORE" || conflict == "ignore", options_);
+        auto config = catalog_options(p);
+        require(!config.read_only, "bundled kdb samples are read-only");
+        bool created = database(p, config).create(
+            wire::get_string(p, "name"), schema, conflict == "IGNORE" || conflict == "ignore", options_);
         return reply(wire::ResultBuilder(vgi::payload_schema_of("catalog_table_create"))
                          .set_bool("created", created)
                          .finish());

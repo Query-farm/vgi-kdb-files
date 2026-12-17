@@ -1,5 +1,6 @@
 #include "discovery.h"
 #include "files.h"
+#include <arrow/util/key_value_metadata.h>
 #include <nlohmann/json.hpp>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -28,25 +29,24 @@ fs::path scan_path(const std::string& path) {
     if (path == "sample://market")
         return user_path(binary_directory() / "samples/market");
     if (path == "sample://quotes")
-        return user_path(binary_directory() / "samples/quotes");
+        return user_path(binary_directory() / "samples/market/quotes");
     return user_path(path);
 }
 
 namespace {
 const json examples = json::array({
     {{"description", "Rank symbols by traded volume across both sample dates."},
-     {"sql", "SELECT sym, sum(size) AS volume FROM kdb.main.kdb('sample://market', 'trade') GROUP BY "
+     {"sql", "SELECT sym, sum(size) AS volume FROM kdb.main.trade GROUP BY "
              "sym ORDER BY volume DESC"}},
     {{"description", "Read only the January 3 partition and calculate the value of each trade."},
-     {"sql", "SELECT sym, size * price AS value_traded FROM kdb.main.kdb('sample://market', 'trade') "
+     {"sql", "SELECT sym, size * price AS value_traded FROM kdb.main.trade "
              "WHERE date = DATE '2024-01-03' ORDER BY sym"}},
     {{"description", "Find the widest bid-ask spread in the serialized quotes table."},
-     {"sql", "SELECT sym, ask - bid AS spread FROM kdb.main.kdb('sample://quotes') ORDER BY spread DESC "
+     {"sql", "SELECT sym, ask - bid AS spread FROM kdb.main.quotes ORDER BY spread DESC "
              "LIMIT 1"}},
     {{"description", "Compare each symbol's highest trade price with its quoted ask."},
-     {"sql",
-      "SELECT sym, max(price) AS high, ask FROM kdb.main.kdb('sample://market', 'trade') AS t JOIN "
-      "kdb.main.kdb('sample://quotes') AS q USING (sym) GROUP BY sym, ask ORDER BY sym"}},
+     {"sql", "SELECT sym, max(price) AS high, ask FROM kdb.main.trade AS t JOIN "
+             "kdb.main.quotes AS q USING (sym) GROUP BY sym, ask ORDER BY sym"}},
 });
 const json tasks = json::array({
     {{"name", "volume_by_symbol"},
@@ -78,25 +78,29 @@ void describe_catalog(vgi::CatalogModel& catalog) {
          "Read and write local kdb+ tables and partitioned databases without a running q process."},
         {"vgi.author", "Query Farm"},
         {"vgi.copyright", "Copyright 2026 Query Farm LLC"},
-        {"vgi.license", "LicenseRef-Query-Farm-Source-Available-1.0"},
+        {"vgi.license", "Apache-2.0"},
         {"vgi.source_url", catalog.source_url},
         {"vgi.support_contact", catalog.source_url + "/issues"},
         {"vgi.support_policy_url", catalog.source_url + "#support"},
         {"vgi.keywords", keywords},
         {"vgi.doc_md", R"(## Query local kdb+ files
 
-The release includes six synthetic trades across two dates and a serialized quotes table. The examples read these files locally on macOS 15 or later on Apple Silicon and on Linux x86-64 with glibc 2.38 and GLIBCXX_3.4.32.
+Attach the bundled read-only database with `DATABASE 'sample://market'`. It contains six synthetic trades across two dates and three quotes. Browse the catalog and join its tables.
 
-Replace `'sample://market'` with a database directory and `'trade'` with a table name. To browse every table instead, add `DATABASE '/data/market'` to the ATTACH options and run `SHOW TABLES FROM kdb`. Use `SET threads` to control scan concurrency.
+```sql
+SHOW TABLES FROM kdb;
+DESCRIBE kdb.main.trade;
+```
 
-Create tables and insert rows in an attached database or export with `COPY`. Coordinate writers and keep backups. Catalog transactions support rollback but lack crash recovery and snapshot isolation. See the [deployment guide](https://github.com/Query-farm/vgi-kdb-files#production-scope) and the [ClickHouse file format implementation](https://github.com/ClickHouse/ClickHouse/pull/140426).)"},
+To query your files, change the ATTACH option to `DATABASE '/data/market'` and use the table names from `SHOW TABLES FROM kdb`. Use `SET threads` to control scan concurrency.
+
+Use the kdb COPY format to import or export native tables. In a local database directory you can also create tables and insert rows. Coordinate writers and keep backups. Catalog transactions support rollback but lack crash recovery and snapshot isolation. See the [deployment guide](https://github.com/Query-farm/vgi-kdb-files#production-scope) and the [ClickHouse file format implementation](https://github.com/ClickHouse/ClickHouse/pull/140426).)"},
         {"vgi.doc_llm",
-         "Read trusted local files on the worker's filesystem. Use kdb.main.kdb('sample://market', "
-         "'trade') for the bundled trades (date, sym, size, price) and kdb.main.kdb('sample://quotes') "
-         "for the quotes (sym, bid, ask). For real data, supply a file or splayed table path, or a "
-         "database directory and a table name. Discover columns with DESCRIBE SELECT. The optional "
-         "DATABASE attach option exposes tables in main and enables CREATE TABLE and INSERT. Use "
-         "read-only filesystem permissions for read-only access. Only write when requested."},
+         "Use SHOW TABLES FROM kdb and DESCRIBE kdb.main.trade to inspect the attached catalog. "
+         "DATABASE 'sample://market' exposes read-only kdb.main.trade (date, sym, size, price) and "
+         "kdb.main.quotes (sym, bid, ask). For trusted local files, set DATABASE to the directory "
+         "or use kdb.main.kdb(path). Use COPY FROM to import and COPY TO to export. "
+         "Only write when requested."},
         {"vgi.agent_test_tasks", tasks.dump()},
         {"vgi.example_queries", examples.dump()},
         {"vgi.executable_examples", examples.dump()},
@@ -114,15 +118,61 @@ Create tables and insert rows in an attached database or export with `COPY`. Coo
          "path, or attach a database directory with `DATABASE` and query its tables by name."},
         {"vgi.doc_llm",
          "Use the one-argument kdb function for one file or splayed directory. Pass a database root and "
-         "table name for partitioned data. The kdb COPY format writes native tables."},
+         "table name for partitioned data. The kdb COPY format imports and exports native tables."},
         {"vgi.categories",
          R"([{"name":"read","title":"Read files","description":"Scan native kdb+ files and partitioned tables."}])"},
         {"vgi.example_queries", examples.dump()},
     };
 }
 
+// These descriptions apply only to the packaged files. A user's database
+// can contain tables with the same names and entirely different meanings.
+void describe_sample(vgi::CatalogTable& table) {
+    const bool trade = table.name == "trade";
+    if (!trade && table.name != "quotes")
+        return;
+    table.comment = trade ? "One synthetic stock trade per row across two trading days."
+                          : "A synthetic bid and ask for each of three stock symbols.";
+    table.tags = {
+        {"domain", "market data"},
+        {"vgi.category", "read"},
+        {"vgi.keywords", keywords},
+        {"vgi.doc_md", trade ? "The date comes from the partition directory. Multiply price by size to "
+                               "calculate the value of a trade in dollars."
+                             : "Subtract the bid from the ask to calculate the spread in dollars per "
+                               "share. Join to trades by symbol."},
+        {"vgi.doc_llm", trade ? "Filter date to prune partitions. Sum size by sym for volume. Several "
+                                "trades can share the same date and symbol."
+                              : "This read-only snapshot has one bid and ask per sym. It has no "
+                                "timestamp. Join on sym for a reference price."},
+        {"vgi.example_queries", trade ? json::array({examples[0], examples[1]}).dump()
+                                      : json::array({examples[2], examples[3]}).dump()},
+    };
+    static const std::map<std::string, std::string> comments{
+        {"sym", "Stock symbol used to join trades to quotes."},
+        {"date", "Trading day from the partition directory."},
+        {"size", "Number of shares traded."},
+        {"price", "Trade price in dollars per share."},
+        {"bid", "Buyer's bid in dollars per share."},
+        {"ask", "Seller's ask in dollars per share."},
+    };
+    auto fields = table.columns->fields();
+    for (auto& field : fields) {
+        if (auto it = comments.find(field->name()); it != comments.end())
+            field = field->WithMetadata(arrow::key_value_metadata({"comment"}, {it->second}));
+    }
+    table.columns = arrow::schema(std::move(fields));
+}
+
 // DuckDB shares function tags across overloads, so document both signatures together.
 void describe_scan(vgi::FunctionMetadata& md) {
+    static const json file_examples = json::array({
+        {{"description", "Read a serialized file directly."},
+         {"sql", "SELECT sym, ask - bid AS spread FROM kdb.main.kdb('sample://quotes') ORDER BY sym"}},
+        {{"description", "Read a named partitioned table directly."},
+         {"sql", "SELECT date, sum(size) AS volume FROM kdb.main.kdb('sample://market', 'trade') GROUP "
+                 "BY date ORDER BY date"}},
+    });
     const std::string docs =
         "Supply a serialized file or splayed table directory, or pass a database root and a table name. "
         "Filter on the partition column to skip unrelated dates. The sample market database contains "
@@ -133,7 +183,7 @@ void describe_scan(vgi::FunctionMetadata& md) {
         {"vgi.category", "read"},
         {"vgi.doc_md", docs + " Use `DESCRIBE SELECT` to discover the columns of your own file."},
         {"vgi.doc_llm", docs + " Paths must be constants. Output names and types depend on the input."},
-        {"vgi.example_queries", examples.dump()},
+        {"vgi.example_queries", file_examples.dump()},
         {"vgi.result_dynamic_columns_md", R"(### Sample trade table
 
 | Name | Type | Description |
@@ -154,21 +204,24 @@ void describe_scan(vgi::FunctionMetadata& md) {
 
 vgi::FunctionMetadata copy_metadata() {
     vgi::FunctionMetadata md;
-    md.description = "Write a DuckDB query to a native kdb+ table using COPY TO.";
+    md.description = "Import native kdb+ tables into DuckDB or export queries to kdb+ files.";
     md.tags = {
-        {"vgi.title", "Export a kdb+ table"},
+        {"vgi.title", "Import and export kdb+ tables"},
         {"vgi.keywords", keywords},
         {"vgi.doc_md",
-         R"(Use the COPY format to create a splayed directory. To create a partitioned database, supply both `table_name` and `partition_column`.
+         R"(Use `COPY FROM` to load an existing table by column position. Specify `table_name` for a database directory. Omit it for a single serialized file or splayed table. All other options apply only to `COPY TO`.
 
 ```sql
-COPY (SELECT 1 AS id) TO 'new_table' (FORMAT 'kdb.kdb');
+CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0;
+COPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade');
+COPY trades TO 'trades_export' (FORMAT 'kdb.kdb');
 ```)"},
         {"vgi.example_queries",
-         R"json([{"description":"Export the sample quotes to a new quotes_export directory.","sql":"COPY (SELECT * FROM kdb.main.kdb('sample://quotes')) TO 'quotes_export' (FORMAT 'kdb.kdb')"}])json"},
-        {"vgi.doc_llm", "COPY TO handler. Use FORMAT 'kdb.kdb' with a new local destination. Existing "
-                        "tables require explicit on_exists 'append'. Use COPY syntax only. This handler "
-                        "cannot be queried with SELECT."},
+         R"json([{"description":"Import both days of trades into a temporary DuckDB table.","sql":"CREATE TEMP TABLE trades AS FROM kdb.main.trade LIMIT 0;\nCOPY trades FROM 'sample://market' (FORMAT 'kdb.kdb', table_name 'trade')"},{"description":"Export the attached quotes to a new directory.","sql":"COPY kdb.main.quotes TO 'quotes_export' (FORMAT 'kdb.kdb')"}])json"},
+        {"vgi.doc_llm",
+         "Use FORMAT 'kdb.kdb' with COPY FROM or COPY TO. Import into an existing table "
+         "in source column order. Set table_name for a database directory. Export to a new path "
+         "or request on_exists 'append' explicitly."},
     };
     return md;
 }

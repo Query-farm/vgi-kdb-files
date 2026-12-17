@@ -10,6 +10,7 @@ void configure_database(vgi::Dispatcher& worker, const WriteOptions& options);
 // Each RPC may reach a different process, or share one with another attachment.
 struct CatalogOptions {
     fs::path root;
+    bool read_only = false;
     static CatalogOptions from_options(const Batch& options);
 };
 

@@ -1,2 +1,14 @@
 location = "./build/vgi-kdb-files"
 fail_on = "info"
+attach_options = { database = "sample://market" }
+
+# Both native sample tables are unkeyed. VGI's constraint records are enforced
+# facts, so the sample catalog must not invent constraints from observed values.
+[per_object."kdb"]
+ignore = [{ code = "VGI806", kind = "domain-exemption", reason = "The packaged native files have no declared SQL constraints." }]
+
+[per_object."kdb.main.trade"]
+ignore = [{ code = "VGI807", kind = "domain-exemption", reason = "Trades carry no trade ID and multiple trades can share a date and symbol." }]
+
+[per_object."kdb.main.quotes"]
+ignore = [{ code = "VGI807", kind = "domain-exemption", reason = "The serialized quote snapshot is an unkeyed q table. Symbol uniqueness is not enforced." }]
