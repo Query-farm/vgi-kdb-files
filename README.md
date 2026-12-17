@@ -8,7 +8,23 @@ The file format and SQL interface follow [ClickHouse PR #140426](https://github.
 
 ## Install a release
 
-Download the archive for your system and its `.sha256` file from [GitHub Releases](https://github.com/Query-farm/vgi-kdb-files/releases). For example, on Apple Silicon with macOS 15 or later, run these commands in the download directory.
+Download the archive for your system and its `.sha256` file from [GitHub Releases](https://github.com/Query-farm/vgi-kdb-files/releases).
+
+| Archive suffix | Platform |
+| --- | --- |
+| `linux-x86_64` | Tested on Ubuntu 24.04. Requires glibc 2.38 or later and libstdc++ with `GLIBCXX_3.4.32`. |
+| `macos-arm64` | Tested on Apple Silicon with macOS 15. The binary is ad hoc signed and has not been notarized by Apple. |
+
+On Linux, run these commands in the download directory.
+
+```sh
+archive=vgi-kdb-files-v0.3.0-linux-x86_64.tar.gz
+sha256sum -c "$archive.sha256"
+tar -xzf "$archive"
+./vgi-kdb-files-v0.3.0-linux-x86_64/vgi-kdb-files --version
+```
+
+On macOS, run
 
 ```sh
 archive=vgi-kdb-files-v0.3.0-macos-arm64.tar.gz
@@ -38,7 +54,7 @@ Compatibility testing used PeachQ, qless and the ClickHouse KDB implementation. 
 
 ## Build and test
 
-Use a little-endian macOS or Linux host, a C++20 compiler, Git, Make, Ninja, uv, autoconf, automake and vcpkg. The development and test platform was Apple Silicon macOS. On a fresh machine prepare vcpkg once, or point `VCPKG_ROOT` at an existing checkout.
+Use a little-endian macOS or Linux host, a C++20 compiler, Git, Make, Ninja, uv, autoconf, automake and vcpkg. On a fresh machine prepare vcpkg once, or point `VCPKG_ROOT` at an existing checkout.
 
 ```sh
 git clone https://github.com/microsoft/vcpkg.git ../vcpkg
@@ -261,7 +277,7 @@ Run the worker locally with trusted paths and databases. The `DATABASE` option s
 
 ## Verification
 
-- `make check` runs Catch2 and the DuckDB 2.0.1 subprocess suite, including the assertions in `vgi-worker.json`. The suite loads the signed Query Farm extension and checks the advertised protocol. The tested extension build was `a94777f6cb`.
+- `make check` runs Catch2 and the DuckDB 2.0.1 subprocess suite, including the assertions in `vgi-worker.json`. The suite loads the signed Query Farm extension and checks the advertised protocol. Tested builds include `a94777f6cb` on macOS arm64 and `9773130dde` on Linux x86-64.
 - To include the cross-filesystem test, set `VGI_KDB_TEST_VOLUME` to a writable directory on a second filesystem that supports directory exchange. The test looks for `/dev/shm` by default.
 - `make sanitize` runs the native tests with AddressSanitizer and UndefinedBehaviorSanitizer.
 - The [opt-in scale tests](docs/scale-tests.md) check large files, all six compression modes, two-way ClickHouse exchange, rollback, 64-bit offsets and disk-full recovery.

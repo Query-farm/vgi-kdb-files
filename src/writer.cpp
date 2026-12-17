@@ -348,7 +348,7 @@ void write_value(std::ostream& out, const arrow::Array& a, int64_t row, unsigned
                 for (size_t i = 0; i < uuid.size(); ++i) {
                     if (i == 4 || i == 6 || i == 8 || i == 10)
                         require(text[pos++] == '-', "invalid kdb guid");
-                    unsigned char byte;
+                    unsigned char byte = 0;
                     auto ptr = text.data() + pos;
                     auto [end, err] = std::from_chars(ptr, ptr + 2, byte, 16);
                     require(err == std::errc{} && end == ptr + 2, "invalid kdb guid");

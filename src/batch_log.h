@@ -16,7 +16,7 @@ class BatchLog {
         auto value = storage_.kv_get(scope_, prefix_ + "count");
         if (!value)
             return 0;
-        uint64_t n;
+        uint64_t n = 0;
         auto end = value->data() + value->size();
         auto [pos, error] = std::from_chars(value->data(), end, n);
         require(error == std::errc{} && pos == end && n < UINT64_MAX, "invalid kdb batch count");
