@@ -6,43 +6,69 @@ This is an independent Query Farm project. KX Systems, Inc. has no affiliation w
 
 The file format and SQL interface follow [ClickHouse PR #140426](https://github.com/ClickHouse/ClickHouse/pull/140426), reviewed at [959a120](https://github.com/ClickHouse/ClickHouse/tree/959a12006810d0f391dd6ec9435999ff92c25ba4/src/Storages/KDB). This is a standalone implementation. It uses VGI catalog tables, table functions and `COPY TO`. The worker extends the pinned SDK dispatcher to serve mutable catalog metadata and transaction RPCs. See [compatibility and differences](docs/clickhouse-compatibility.md) for the mapping between ClickHouse and DuckDB.
 
-## Install a release
+## Quick start
+
+Run this in DuckDB 2.0.1. VGI downloads the release for your platform, checks its SHA-256 digest and caches it locally.
+
+```sql
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY IF NOT EXISTS query_farm
+    WITH PREFIX 'https://duckdb-extensions.query.farm';
+INSTALL vgi FROM query_farm;
+LOAD vgi FROM query_farm;
+
+ATTACH 'kdb' AS kdb (
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.1'
+);
+SELECT sym, sum(size) AS volume
+FROM kdb.main.kdb('sample://market', 'trade')
+GROUP BY sym ORDER BY volume DESC;
+```
+
+The archive contains a synthetic two-day market database and a serialized quotes table. The query returns IBM (20), MSFT (10) and ORCL (5). Run `FROM kdb.main.kdb('sample://quotes')` to see the bids and asks. The two sample paths resolve relative to the executable and respect `--user-files-path`.
+
+To query your own database, pass the directory in `DATABASE` and give the attachment a distinct alias.
+
+```sql
+ATTACH 'kdb' AS market (
+    TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.3.1',
+    DATABASE '/data/market'
+);
+SHOW TABLES FROM market;
+```
+
+## Manual installation
 
 Download the archive for your system and its `.sha256` file from [GitHub Releases](https://github.com/Query-farm/vgi-kdb-files/releases).
 
 | Archive suffix | Platform |
 | --- | --- |
-| `linux-x86_64` | Tested on Ubuntu 24.04. Requires glibc 2.38 or later and libstdc++ with `GLIBCXX_3.4.32`. |
-| `macos-arm64` | Tested on Apple Silicon with macOS 15. The binary is ad hoc signed and has not been notarized by Apple. |
+| `linux_amd64` | Tested on Ubuntu 24.04. Requires glibc 2.38 or later and libstdc++ with `GLIBCXX_3.4.32`. |
+| `osx_arm64` | Tested on Apple Silicon with macOS 15. The binary is ad hoc signed and has not been notarized by Apple. |
 
 On Linux, run these commands in the download directory.
 
 ```sh
-archive=vgi-kdb-files-v0.3.0-linux-x86_64.tar.gz
+archive=vgi-kdb-files-v0.3.1-linux_amd64.tar.gz
 sha256sum -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.3.0-linux-x86_64/vgi-kdb-files --version
+./vgi-kdb-files-v0.3.1-linux_amd64/vgi-kdb-files --version
 ```
 
 On macOS, run
 
 ```sh
-archive=vgi-kdb-files-v0.3.0-macos-arm64.tar.gz
+archive=vgi-kdb-files-v0.3.1-osx_arm64.tar.gz
 shasum -a 256 -c "$archive.sha256"
 tar -xzf "$archive"
-./vgi-kdb-files-v0.3.0-macos-arm64/vgi-kdb-files --version
+./vgi-kdb-files-v0.3.1-osx_arm64/vgi-kdb-files --version
 ```
 
-Use the extracted executable in `LOCATION`. With the VGI extension installed from Query Farm and a local database in `/data/market`, run
+Keep the extracted directory together and use the executable path in `LOCATION` in place of the GitHub URL.
 
-```sql
-LOAD vgi FROM query_farm;
-ATTACH 'kdb' AS market (
-    TYPE vgi, LOCATION './vgi-kdb-files-v0.3.0-macos-arm64/vgi-kdb-files',
-    DATABASE '/data/market'
-);
-SHOW TABLES FROM market;
-```
+## Support
+
+Report reproducible problems on the [issue tracker](https://github.com/Query-farm/vgi-kdb-files/issues). Include the platform, worker version, DuckDB version and a minimal example using synthetic data. Support is best effort.
 
 ## Production scope
 
@@ -54,7 +80,7 @@ Compatibility testing used PeachQ, qless and the ClickHouse KDB implementation. 
 
 ## Build and test
 
-Use a little-endian macOS or Linux host, a C++20 compiler, Git, Make, Ninja, uv, autoconf, automake and vcpkg. On a fresh machine prepare vcpkg once, or point `VCPKG_ROOT` at an existing checkout.
+Use a little-endian macOS or Linux host, a C++20 compiler, Git, Make, Ninja, Python 3, uv, autoconf, automake and vcpkg. On a fresh machine prepare vcpkg once, or point `VCPKG_ROOT` at an existing checkout.
 
 ```sh
 git clone https://github.com/microsoft/vcpkg.git ../vcpkg
@@ -66,7 +92,7 @@ make check
 
 `make build` produces `build/vgi-kdb-files`. The Makefile uses CMake 4.2.3 to avoid a Boost.Locale configuration failure with CMake 4.5. The build pins [vgi-cpp 0.17.2](https://github.com/Query-farm/vgi-cpp/tree/v0.17.2), [vgi-rpc-cpp 0.12.1](https://github.com/Query-farm/vgi-rpc-cpp/tree/v0.12.1) and a vcpkg baseline with Arrow 23.0.1. The first build downloads and compiles dependencies. The C++ SDK is under the [Query Farm Source-Available License](https://github.com/Query-farm/vgi-cpp/blob/v0.17.2/LICENSE).
 
-`make package` runs the test suite, bundles the worker with documentation and dependency notices, extracts the archive and tests the extracted executable against DuckDB. The archive and SHA-256 file appear in `build/dist`. The worker is distributed under the [Query Farm Source-Available License](LICENSE).
+`make lint` runs VGI metadata and SQL example checks in Haybarn 2.0.1rc3. `make package` runs the test suite, bundles the worker with documentation and dependency notices, extracts the archive and tests the extracted executable against DuckDB. The archive and SHA-256 file appear in `build/dist`. The worker is distributed under the [Query Farm Source-Available License](LICENSE).
 
 ## Query the example database
 

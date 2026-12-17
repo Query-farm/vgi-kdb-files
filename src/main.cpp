@@ -1,5 +1,6 @@
 #include "batch_log.h"
 #include "catalog.h"
+#include "discovery.h"
 #include "dispatcher.h"
 #include "opaque_seal.h"
 #include "scan_plan.h"
@@ -76,7 +77,7 @@ class Kdb final : public vgi::TableFunction {
         auto path = args.const_string(0);
         auto name = args.const_string(1);
         require(path && (!named() || name), "kdb path and table name must not be NULL");
-        auto resolved = user_path(*path);
+        auto resolved = scan_path(*path);
         Location loc;
         if (name && !catalog.root.empty() && fs::canonical(resolved) == catalog.root) {
             loc = Database(catalog.root, params.transaction_opaque_data).lookup(config_.source(*name));
@@ -96,6 +97,7 @@ public:
         vgi::FunctionMetadata md;
         md.description = named() ? "Read a named kdb+ table across partitions and segments."
                                  : "Read a local kdb+ splayed directory or serialized table.";
+        describe_scan(md);
         if (partitioned())
             md.partition_kind = vgi::partition_kinds::kSingleValuePartitions;
         md.projection_pushdown = true;
@@ -201,28 +203,37 @@ class KdbCopy final : public vgi::CopyToFunction {
 public:
     std::string format() const override { return "kdb"; }
     std::string handler_name() const override { return "write_kdb"; }
+    vgi::FunctionMetadata metadata() const override { return copy_metadata(); }
     std::optional<std::string> comment() const override {
         return "Write a native splayed kdb+ table or database.";
     }
     bool ordered() const override { return true; }
     std::vector<vgi::ArgSpec> argument_specs() const override {
+        auto compression = vgi::ArgSpec::named("compression_method", "varchar",
+                                               "Column compression: none, q, gzip, snappy, lz4, zstd");
+        compression.choices = R"(["none","q","gzip","snappy","lz4","zstd"])";
+        auto partition = vgi::ArgSpec::named("partition_column", "varchar",
+                                             "Database partition key: date, month, year or int");
+        partition.choices = R"(["date","month","year","int"])";
+        auto exists = vgi::ArgSpec::named("on_exists", "varchar",
+                                          "error (default) or append for compatible splayed tables");
+        exists.choices = R"(["error","append"])";
         return {
-            vgi::ArgSpec::named("compression_method", "varchar",
-                                "Column compression: none, q, gzip, snappy, lz4, zstd"),
+            compression,
             vgi::ArgSpec::named("compression_block_size", "int64",
-                                "Power of two between 4096 and 1048576"),
+                                "Power of two between 4096 and 1048576")
+                .with_range(4096, 1048576),
             vgi::ArgSpec::named("compression_level", "int64",
-                                "0 for default, gzip 1-9, lz4 1-16, zstd 1-22"),
-            vgi::ArgSpec::named("on_exists", "varchar",
-                                "error (default) or append for compatible splayed tables"),
+                                "0 for default, gzip 1-9, lz4 1-16, zstd 1-22")
+                .with_range(0, 22),
+            exists,
             vgi::ArgSpec::named("table_name", "varchar", "Create a database containing this table"),
-            vgi::ArgSpec::named("partition_column", "varchar",
-                                "Database partition key: date, month, year or int"),
+            partition,
             vgi::ArgSpec::named("sort_columns", "varchar",
                                 "Ascending sort columns for each input batch"),
             vgi::ArgSpec::named("native_types", "varchar", "Native q type overrides as name:type pairs"),
             vgi::ArgSpec::named("symbol_columns", "varchar",
-                                "Comma-separated VARCHAR columns enumerated over database sym")};
+                                "Comma-separated text columns to enumerate in the shared sym file")};
     }
 
     void write(const vgi::ProcessParams& p, const Batch& batch) override { BatchLog(p).append(batch); }
@@ -330,11 +341,10 @@ public:
 template <typename Worker> void configure(Worker& worker, const WriteOptions& opts, bool local_catalog) {
     vgi::CatalogModel catalog;
     catalog.name = "kdb";
-    catalog.comment = "Read and write native local kdb+ tables";
+    describe_catalog(catalog);
     catalog.implementation_version = KDB_WORKER_VERSION;
     catalog.supports_transactions = local_catalog;
     catalog.supports_catalog_contents = !local_catalog;
-    catalog.schema("main");
     worker.set_catalog(std::move(catalog));
     worker.register_table(std::make_shared<Kdb>(Source::Path, opts));
     worker.register_table(std::make_shared<Kdb>(Source::Named, opts));
@@ -342,7 +352,10 @@ template <typename Worker> void configure(Worker& worker, const WriteOptions& op
         worker.register_table(std::make_shared<Kdb>(Source::Partitioned, opts));
         worker.hide_function(partition_scan);
     }
-    worker.register_copy_to(std::make_shared<KdbCopy>());
+    // Users address the format via COPY TO. Its buffering sink has no SELECT interface.
+    auto writer = std::make_shared<KdbCopy>();
+    worker.register_copy_to(writer);
+    worker.hide_function(writer->handler_name());
 }
 } // namespace
 

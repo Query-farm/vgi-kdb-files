@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(vgi-kdb-files VERSION 0.3.0 LANGUAGES CXX)
+project(vgi-kdb-files VERSION 0.3.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -38,7 +38,14 @@ target_include_directories(kdb-plan SYSTEM PRIVATE "${sdk_SOURCE_DIR}/src")
 target_link_libraries(kdb-plan PUBLIC kdb vgi::vgi)
 target_compile_options(kdb-plan PRIVATE -Wall -Wextra)
 
-add_executable(${PROJECT_NAME} src/main.cpp src/service.cpp)
+add_executable(${PROJECT_NAME} src/main.cpp src/service.cpp src/discovery.cpp)
+# The same small native files back the SQL examples in the build and in every archive.
+add_custom_command(OUTPUT samples/.generated
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures.py" --samples
+    COMMAND "${CMAKE_COMMAND}" -E touch samples/.generated
+    DEPENDS tests/fixtures.py VERBATIM)
+add_custom_target(kdb-samples DEPENDS samples/.generated)
+add_dependencies(${PROJECT_NAME} kdb-samples)
 target_compile_definitions(${PROJECT_NAME} PRIVATE KDB_WORKER_VERSION="${PROJECT_VERSION}")
 # Access the pinned SDK dispatcher for the VGI catalog DDL and transaction hooks.
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${sdk_SOURCE_DIR}/src")

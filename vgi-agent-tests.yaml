@@ -1,0 +1,12 @@
+# Reference answers for the public questions about the two bundled samples.
+tasks:
+  - name: volume_by_symbol
+    reference_sql: SELECT sym, sum(size) FROM kdb.main.kdb('sample://market', 'trade') GROUP BY sym ORDER BY 2 DESC
+  - name: daily_trade_value
+    reference_sql: SELECT sum(price * size) FROM kdb.main.kdb('sample://market', 'trade') WHERE date = DATE '2024-01-03'
+  - name: widest_spread
+    reference_sql: SELECT sym, ask - bid FROM kdb.main.kdb('sample://quotes') ORDER BY 2 DESC LIMIT 1
+  - name: daily_volume
+    reference_sql: SELECT date, sum(size) FROM kdb.main.kdb('sample://market', 'trade') GROUP BY date ORDER BY date
+  - name: trades_above_bid
+    reference_sql: SELECT DISTINCT sym FROM kdb.main.kdb('sample://market', 'trade') AS t JOIN kdb.main.kdb('sample://quotes') AS q USING (sym) WHERE price > bid ORDER BY sym

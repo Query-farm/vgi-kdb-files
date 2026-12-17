@@ -54,6 +54,26 @@ class Worker(unittest.TestCase):
     def query(self, sql):
         return self.db.execute(sql).fetchall()
 
+    def test_orchard_examples(self):
+        # Exercise exactly the queries published through VGI discovery.
+        queries = json.loads(self.query(
+            "SELECT tags['vgi.executable_examples'] FROM duckdb_databases() "
+            "WHERE database_name = 'kdb'"
+        )[0][0])
+        expected = [
+            [("IBM", 20), ("MSFT", 10), ("ORCL", 5)],
+            [("IBM", 1296.0), ("MSFT", 1116.0), ("ORCL", 525.0)],
+            [("MSFT", 0.5)],
+            [("IBM", 162.0, 162.0), ("MSFT", 372.0, 372.0), ("ORCL", 105.0, 105.0)],
+        ]
+        self.assertEqual([self.query(q["sql"]) for q in queries], expected)
+        self.assertEqual(self.query(
+            "SELECT DISTINCT function_name FROM duckdb_functions() WHERE database_name='kdb'"
+        ), [("kdb",)])
+        self.assertEqual(self.query(
+            "SELECT DISTINCT format_name, direction FROM vgi_copy_formats() WHERE catalog_name='kdb'"
+        ), [("kdb.kdb", "to")])
+
     def test_discovery(self):
         self.query(
             "ATTACH 'kdb' AS market (TYPE vgi, LOCATION './build/vgi-kdb-files', DATABASE 'build/fixtures')"
@@ -620,6 +640,8 @@ class Worker(unittest.TestCase):
             f"attach 'kdb' as confined (type vgi, location './build/vgi-kdb-files --user-files-path {self.tmp}', database '.')"
         )
         self.addCleanup(self.query, "detach confined")
+        with self.assertRaisesRegex(duckdb.Error, "outside --user-files-path"):
+            self.query("FROM confined.main.kdb('sample://quotes')")
         ok = self.tmp / "ok"
         self.query(f"copy (select 7 as x) to '{ok}' (format 'confined.kdb')")
         self.assertEqual(self.query(f"from confined.main.kdb('{ok}')"), [(7,)])

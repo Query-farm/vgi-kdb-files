@@ -1,0 +1,2 @@
+location = "./build/vgi-kdb-files"
+fail_on = "info"

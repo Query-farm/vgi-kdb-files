@@ -1,6 +1,7 @@
 """Independent little-endian q encoders for SQL tests. No worker code or q runtime."""
 
 import struct
+import sys
 from pathlib import Path
 
 I32_NULL = -(2**31)
@@ -97,4 +98,24 @@ def generate(root):
 
 
 if __name__ == "__main__":
-    generate(Path("build/fixtures"))
+    if sys.argv[1:] == ["--samples"]:
+        root = Path("samples")
+        for day, syms, sizes, prices in [
+            ("2024.01.02", ["IBM", "MSFT", "IBM"], [10, 7, 2], [160.0, 370.0, 161.0]),
+            ("2024.01.03", ["ORCL", "MSFT", "IBM"], [5, 3, 8], [105.0, 372.0, 162.0]),
+        ]:
+            splay(
+                root / "market" / day / "trade",
+                sym=b"\xff\x01" + names(syms),
+                size=col(7, "q", sizes),
+                price=col(9, "d", prices),
+            )
+        (root / "quotes").write_bytes(
+            b"\xff\x01" + table(
+                sym=names(["IBM", "MSFT", "ORCL"]),
+                bid=vec(9, "d", [161.75, 371.5, 104.875]),
+                ask=vec(9, "d", [162, 372, 105]),
+            )
+        )
+    else:
+        generate(Path("build/fixtures"))

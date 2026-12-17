@@ -8,7 +8,7 @@ DUCKDB := uv run --with duckdb==2.0.1 python
 CMAKE_FLAGS ?=
 JOBS ?= 6
 
-.PHONY: build check package sanitize
+.PHONY: build check package lint sanitize
 build:
 	@test -f "$(TOOLCHAIN)" || { echo "Set VCPKG_ROOT to a vcpkg checkout (see README.md)"; exit 1; }
 	$(CMAKE) -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -18,6 +18,10 @@ build:
 check: build
 	uv run --with cmake==4.2.3 ctest --test-dir build --output-on-failure
 	$(DUCKDB) tests/sql.py
+
+lint: build
+	uvx --python 3.12 --prerelease=allow --with haybarn==2.0.1rc3 --from vgi-lint-check==2.10.0 \
+	  vgi-lint lint --catalog kdb --as kdb --no-spatial --no-check-links --execute
 
 package: check
 	$(DUCKDB) scripts/package.py

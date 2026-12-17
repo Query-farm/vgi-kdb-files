@@ -21,6 +21,7 @@ def stage(directory, triplet):
     for name in ("LICENSE", "README.md"):
         shutil.copyfile(PROJECT / name, directory / name)
     shutil.copytree(PROJECT / "docs", directory / "docs")
+    shutil.copytree(BUILD / "samples", directory / "samples", ignore=shutil.ignore_patterns(".generated"))
     notices = directory / "licenses"
     notices.mkdir()
     for dep, name in (("sdk", "vgi-cpp"), ("rpc", "vgi-rpc-cpp")):
@@ -48,6 +49,15 @@ def smoke_test(executable, version, work):
             LOAD vgi FROM query_farm;
         """)
         con.execute(
+            "ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION ?)", [str(executable)]
+        )
+        if con.execute(
+            "SELECT sum(size) FROM kdb.main.kdb('sample://market', 'trade')"
+        ).fetchall() != [(35,)]:
+            raise RuntimeError("Failed packaged market example")
+        if con.execute("SELECT count(*) FROM kdb.main.kdb('sample://quotes')").fetchall() != [(3,)]:
+            raise RuntimeError("Failed packaged quotes example")
+        con.execute(
             "ATTACH 'kdb' AS market (TYPE vgi, LOCATION ?, DATABASE ?)",
             [str(executable), str(BUILD / "fixtures")],
         )
@@ -69,14 +79,13 @@ def smoke_test(executable, version, work):
 
 def main():
     version = json.loads((PROJECT / "vcpkg.json").read_text())["version"]
-    os_name, system = {"Darwin": ("macos", "osx"), "Linux": ("linux", "linux")}[
-        platform.system()
-    ]
+    system = {"Darwin": "osx", "Linux": "linux"}[platform.system()]
     arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64"}[
         platform.machine()
     ]
     triplet = f"{'x64' if arch == 'x86_64' else arch}-{system}"
-    name = f"{WORKER}-v{version}-{os_name}-{arch}"
+    # github-auto constructs the asset name using DuckDB's platform spelling.
+    name = f"{WORKER}-v{version}-{system}_{'amd64' if arch == 'x86_64' else arch}"
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         work = Path(tmp)
         directory = work / name

@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            platform: linux-x86_64
+            platform: linux_amd64
           - os: macos-15
-            platform: macos-arm64
+            platform: osx_arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -53,8 +53,9 @@ jobs:
         with:
           path: .vcpkg-cache
           key: vcpkg-${{ matrix.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ matrix.os }}-
       - name: Build, run C++ and DuckDB tests, and verify the package
-        run: make package JOBS=3
+        run: make package lint JOBS=3
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vgi-kdb-files-${{ matrix.platform }}
