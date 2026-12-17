@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "catalog": "kdb",
+  "worker": ["./build/vgi-kdb-files"],
+  "attach_options": {"database": "build/fixtures"},
+  "checks": [
+    {
+      "name": "attached partitioned catalog",
+      "sql": "SELECT count(*), sum(size) FROM kdb.main.trade",
+      "rows": [[6, 27]]
+    },
+    {
+      "name": "VGI 3.4 protocol advertised by the attached worker",
+      "sql": "SELECT protocol_name, protocol_version FROM vgi_protocols(catalog := 'kdb') WHERE protocol_name='vgi.v3'",
+      "rows": [["vgi.v3", "3.4.0"]]
+    },
+    {
+      "name": "partitioned trades and symbol domain",
+      "sql": "SELECT sym, sum(size) AS total FROM kdb.main.kdb('build/fixtures', 'trade') WHERE date >= DATE '2024-01-01' GROUP BY sym ORDER BY sym NULLS LAST",
+      "columns": ["sym", "total"],
+      "rows": [["IBM", 12], ["MSFT", 10], ["ORCL", 5], [null, null]]
+    },
+    {
+      "name": "keyed table with nullable list elements",
+      "sql": "SELECT * FROM kdb.main.kdb('build/fixtures/keyed') ORDER BY id",
+      "rows": [[1, "IBM", [3, null]], [2, null, []]]
+    },
+    {
+      "name": "empty splayed table",
+      "sql": "SELECT count(*) FROM kdb.main.kdb('build/fixtures/empty')",
+      "rows": [[0]]
+    },
+    {
+      "name": "declared column order and checked conversion across partitions",
+      "sql": "SELECT * FROM kdb.main.kdb('build/fixtures','trade',columns:='size INTEGER, sym',max_block_size:=1) WHERE size>5 ORDER BY size",
+      "columns": ["size","sym"],
+      "rows": [[7, "MSFT"], [10, "IBM"]]
+    },
+    {
+      "name": "multiple Arrow batches",
+      "sql": "SELECT count(*), sum(id) FROM kdb.main.kdb('build/fixtures/many')",
+      "rows": [[20001, 200010000]]
+    }
+  ]
+}
